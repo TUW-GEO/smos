@@ -106,6 +106,10 @@ time series via
 
    smos l2 update_ts /path/to/smos_l2 /path/to/ts/smos_l2
 
+The update appends the same variables as the existing time series (the
+``parameters`` in the ``overview.yml`` file of the time series) and the overpass
+flag.
+
 The time series can be read with ``pynetcf.time_series.GriddedNcIndexedRaggedTs``:
 
 .. code-block:: python

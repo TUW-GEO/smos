@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import os
 import yaml
+import warnings
 from qa4sm_preprocessing.level2.smos import SMOSL2Reader
 from smos.misc import read_summary_yml, get_first_last_day_images
 from datetime import datetime
@@ -111,6 +112,16 @@ def extend_ts(img_path, ts_path, memory=4, only_land=False):
         reshuffle / swath2ts command) are stored.
     memory: int, optional (default: 4)
         Available memory in GB
+    only_land: bool, optional (default: False)
+        Only process land points.
+
+    Notes
+    -----
+    The same variables as in the existing time series are appended: they
+    are taken from the `parameters` in the overview.yml file (as written
+    by :func:`swath2ts`). If the file contains no parameters, the default
+    variables of :func:`swath2ts` are used. The `Overpass` flag is always
+    added, as in :func:`swath2ts`.
     """
     out_file = os.path.join(ts_path, "overview.yml")
     if not os.path.isfile(out_file):
@@ -130,7 +141,19 @@ def extend_ts(img_path, ts_path, memory=4, only_land=False):
 
     if startdate < last_day:
 
-        reader = SMOSL2Reader(img_path, only_land=only_land)
+        variables = props.get('parameters', None)
+        if not variables:
+            warnings.warn(f"No parameters found in {out_file}, the default "
+                          f"variables are appended: {_default_variables}")
+            variables = _default_variables
+        # Overpass is not in the image files, it is added by the reader
+        variables = [str(v) for v in variables if v != 'Overpass']
+
+        reader = SMOSL2Reader(
+            img_path,
+            varnames=variables,
+            add_overpass_flag=True,
+            only_land=only_land)
 
         print(f"Extend TimeSeries data From: {startdate}, To: {last_day}")
 

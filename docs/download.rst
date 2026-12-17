@@ -79,6 +79,13 @@ and then use
    smos l2 download /path/to/smos_l2 --startdate 2022-01-01
    smos l2 update_img /path/to/smos_l2
 
+``update_img`` downloads the new days on the server, synchronizes the last local
+day again (it might be incomplete) and also downloads days within the local
+record that are available on the server but missing locally (e.g. because a
+previous download failed). Use ``--startdate`` to only check for such gaps after
+a certain day. If downloading fails for a day, the other days are still
+downloaded and the command exits with an error (run it again to retry).
+
 See ``smos l2 download --help`` for all options.
 
 `L3_SMOS <https://www.catds.fr/Products/Available-products-from-CPDC/L3-Land-products>`_

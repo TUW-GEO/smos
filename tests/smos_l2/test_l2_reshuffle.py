@@ -7,6 +7,8 @@ from pynetcf.time_series import GriddedNcIndexedRaggedTs
 from pygeogrids.netcdf import load_grid
 import numpy as np
 import glob
+import yaml
+import pytest
 
 img_path = os.path.join(
     os.path.join(os.path.dirname(__file__), '..', 'smos-test-data', 'L2_SMOS'))
@@ -62,6 +64,64 @@ def test_reshuffle_and_update():
         assert len(ts) == 2
 
         reader.close()
+
+
+def _read_after_update(ts_path, lon=-70.696, lat=50.629):
+    grid = load_grid(os.path.join(ts_path, 'grid.nc'))
+    reader = GriddedNcIndexedRaggedTs(ts_path, grid=grid)
+    ts = reader.read(lon, lat)
+    reader.close()
+    return ts
+
+
+def test_update_keeps_variables():
+    # extend_ts must append the variables of the existing time series (from
+    # overview.yml) and the overpass flag, not the default variables of the
+    # SMOSL2Reader of qa4sm_preprocessing.
+    variables = ['Soil_Moisture', 'Chi_2_P', 'RFI_Prob']
+    with TemporaryDirectory() as ts_path:
+        swath2ts(
+            img_path,
+            ts_path,
+            variables=variables,
+            startdate='2022-01-01',
+            enddate='2022-01-02')
+        extend_ts(img_path, ts_path)
+
+        ts = _read_after_update(ts_path)
+        assert sorted(ts.columns) == sorted(variables + ['Overpass'])
+
+        new = ts.loc['2022-01-02']
+        assert len(new) == 1
+        sm = new['Soil_Moisture'].notna()
+        assert sm.any()
+        # values of the appended day are the values from the image file
+        np.testing.assert_almost_equal(new['Soil_Moisture'].values[0],
+                                       0.524424, 5)
+        np.testing.assert_almost_equal(new['Chi_2_P'].values[0], 0.011765, 5)
+        assert np.isnan(new['RFI_Prob'].values[0])  # no value in the image
+        assert np.isin(new.loc[sm, 'Overpass'], [1, 2]).all()
+
+
+def test_update_without_parameters_in_overview():
+    # old overview.yml files without parameters: use the swath2ts defaults
+    with TemporaryDirectory() as ts_path:
+        swath2ts(
+            img_path, ts_path, startdate='2022-01-01', enddate='2022-01-02')
+        yml = os.path.join(ts_path, 'overview.yml')
+        props = read_summary_yml(ts_path)
+        props.pop('parameters')
+        with open(yml, 'w') as f:
+            yaml.dump(props, f, default_flow_style=False, sort_keys=False)
+
+        with pytest.warns(UserWarning, match='No parameters found'):
+            extend_ts(img_path, ts_path)
+
+        ts = _read_after_update(ts_path)
+        assert sorted(ts.columns) == \
+            sorted(list(_default_variables) + ['Overpass'])
+        sm = ts.loc['2022-01-02', 'Soil_Moisture'].notna()
+        assert np.isin(ts.loc['2022-01-02'].loc[sm, 'Overpass'], [1, 2]).all()
 
 
 def test_reshuffle_only_land_and_all_gpis():
