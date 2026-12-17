@@ -141,6 +141,9 @@ class SmosDissEoFtp:
             path = path / PurePosixPath(subpath)
         cmd = f"cls {path}"
         r = self.exec(cmd)
+        if r.returncode != 0:
+            raise IOError(f"Listing {path} on the server failed: "
+                          f"{r.stderr.decode('utf-8', 'replace').strip()}")
         lst = r.stdout.decode("utf-8").splitlines()
 
         data = []
@@ -171,8 +174,10 @@ class SmosDissEoFtp:
 
         return datetime(last_year, last_month, last_day)
 
-    def list_all_available_days(self, date_from=L2_START_DATE,
-                                date_to=datetime.now(), progressbar=True):
+    def list_all_available_days(self,
+                                date_from=L2_START_DATE,
+                                date_to=None,
+                                progressbar=True):
         """
         Shortcut to get a list of all available days (i.e. folders) on the
         server within the selected time frame.
@@ -182,9 +187,9 @@ class SmosDissEoFtp:
         date_from: str or datetime, optional
             First date of the time frame to check available days for on server.
             By default, we use the first date of SMOS L2 (2010-06-01)
-        date_to: str or datetime, optional
+        date_to: str or datetime, optional (default: None)
             Last date of the time frame to check available days for on server.
-            By default, we use the current date.
+            If None, the current date is used.
         progressbar: bool, optional (default: True)
             This operation will send some request to the server and may take
             some time. (De)activate a visual progress representation.
@@ -194,6 +199,8 @@ class SmosDissEoFtp:
         dates: list
             List of dates for which a folder exists on the server
         """
+        if date_to is None:
+            date_to = datetime.now()
         date_to = pd.to_datetime(date_to).to_pydatetime()
         date_from = pd.to_datetime(date_from).to_pydatetime()
 
@@ -201,8 +208,12 @@ class SmosDissEoFtp:
         years = [int(y.replace('/', '')) for y in self.list(filter='dir')]
         years = [y for y in years if ((y >= date_from.year) and (y <= date_to.year))]
 
-        for year in tqdm(years, disable=not progressbar, description="Scanning FTP folder"):
-            months = [int(m.replace('/', '')) for m in self.list(subpath=str(year), filter='dir')]
+        for year in tqdm(
+                years, disable=not progressbar, desc="Scanning FTP folder"):
+            months = [
+                int(m.replace('/', ''))
+                for m in self.list(subpath=str(year), filter='dir')
+            ]
             if year == date_from.year:
                 months = [m for m in months if m >= date_from.month]
             if year == date_to.year:
@@ -217,6 +228,50 @@ class SmosDissEoFtp:
                         dates.append(dt)
 
         return dates
+
+    def local_day_exists(self, dt):
+        """
+        Check if there are local files for a day.
+
+        Parameters
+        ----------
+        dt: datetime
+            Day to check.
+
+        Returns
+        -------
+        exists: bool
+            True if the local folder of the day contains at least one file.
+        """
+        path = self.local_root / str(dt.year) / f"{dt.month:02}" / \
+            f"{dt.day:02}"
+        if not path.is_dir():
+            return False
+        return any(f.is_file() for f in path.iterdir())
+
+    def missing_days(self, date_from, date_to, progressbar=False):
+        """
+        Find days that are available on the server but have no local files.
+        This detects gaps in the local record, e.g. when downloading some
+        days failed.
+
+        Parameters
+        ----------
+        date_from: str or datetime
+            First day to check.
+        date_to: str or datetime
+            Last day to check.
+        progressbar: bool, optional (default: False)
+            Show a progress bar while scanning the server.
+
+        Returns
+        -------
+        dates: list[datetime]
+            Days with data on the server and without local files.
+        """
+        available = self.list_all_available_days(
+            date_from, date_to, progressbar=progressbar)
+        return [d for d in available if not self.local_day_exists(d)]
 
     def sync(self, year, month, day=None, opts='', dry_run=False):
         """
@@ -280,39 +335,84 @@ class SmosDissEoFtp:
             First day to download data for (if available)
         enddate: str or datetime
             Last day to download data for (if available)
+        dry_run: bool, optional (default: False)
+            Only return the commands, don't download anything.
 
-        Returns:
+        Returns
         -------
         ret: list
             List of return values or commands (if dry_run was chosen)
-        """
-        startdate = pd.to_datetime(startdate)
-        enddate = pd.to_datetime(enddate)
 
-        df = pd.Series(index=pd.date_range(startdate, enddate, freq='D'),
-                       data=1)
+        Raises
+        ------
+        RuntimeError
+            If downloading any of the days failed (after all other days were
+            downloaded and the overview.yml was updated).
+        """
+        dates = pd.date_range(
+            pd.to_datetime(startdate), pd.to_datetime(enddate), freq='D')
+        return self.sync_days(dates, dry_run=dry_run)
+
+    def sync_days(self, dates, dry_run=False):
+        """
+        Synchronize SMOS L2 data between local root and FTP folder for the
+        passed days. Complete months are synchronized at once (faster),
+        otherwise individual days. Afterwards, the overview.yml file in the
+        local root is updated.
+
+        Parameters
+        ----------
+        dates: list
+            Days (str, datetime or date) to download data for.
+        dry_run: bool, optional (default: False)
+            Only return the commands, don't download anything.
+
+        Returns
+        -------
+        ret: list
+            List of return values or commands (if dry_run was chosen)
+
+        Raises
+        ------
+        RuntimeError
+            If downloading any of the days failed (after all other days were
+            downloaded and the overview.yml was updated).
+        """
+        dates = pd.DatetimeIndex(pd.to_datetime(list(dates))).normalize()
+        df = pd.Series(index=dates.unique().sort_values(), data=1)
 
         ret = []
+        failed = []
 
         for year, ys in df.groupby(df.index.year):
             for month, ms in ys.groupby(ys.index.month):
-                if len(ms) == monthrange(year, month)[1]:  # complete month (fast)
-                    r = self.sync(int(year), int(month), day=None, dry_run=dry_run)
-                    ret.append(r)
+                if len(ms) == monthrange(year,
+                                         month)[1]:  # complete month (fast)
+                    jobs = [(int(year), int(month), None)]
                 else:  # individual days (slow)
-                    for dt in ms.index.values:
-                        dt = pd.Timestamp(dt).to_pydatetime()
-                        r = self.sync(dt.year, dt.month, dt.day, dry_run=dry_run)
-                        ret.append(r)
+                    jobs = [(dt.year, dt.month, dt.day) for dt in ms.index]
+                for y, m, d in jobs:
+                    r = self.sync(y, m, d, dry_run=dry_run)
+                    ret.append(r)
+                    if (not dry_run) and (r.returncode != 0):
+                        err = r.stderr.decode('utf-8', 'replace').strip()
+                        failed.append(f"{y}-{m:02}" +
+                                      (f"-{d:02}" if d is not None else "") +
+                                      f": {err}")
 
         first_day, last_day = get_first_last_day_images(str(self.local_root))
 
-        props = dict(comment="DO NOT CHANGE THIS FILE MANUALLY! Required for data update.",
-                     first_day=str(first_day) if first_day is not None else None,
-                     last_day=str(last_day) if last_day is not None else None,
-                     last_update=str(datetime.now()))
+        props = dict(
+            comment="DO NOT CHANGE THIS FILE MANUALLY! Required for data update.",
+            first_day=str(first_day) if first_day is not None else None,
+            last_day=str(last_day) if last_day is not None else None,
+            last_update=str(datetime.now()))
 
         with open(os.path.join(self.local_root, 'overview.yml'), 'w') as f:
             yaml.dump(props, f, default_flow_style=False, sort_keys=False)
+
+        if len(failed) > 0:
+            raise RuntimeError("Downloading the following periods failed:\n" +
+                               "\n".join(failed))
 
         return ret

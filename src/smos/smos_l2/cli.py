@@ -76,6 +76,12 @@ def cli_download(path,
 @click.argument("path",
                 type=click.Path(writable=True))
 @click.option(
+    '--startdate', '-s',
+    type=click.STRING,
+    default=None,
+    help="Format YYYY-MM-DD | First day to check for days that are missing "
+         "locally (gaps). [default: Date of the first local image]")
+@click.option(
     "--username",
     type=click.STRING,
     default=None,
@@ -90,12 +96,17 @@ def cli_download(path,
          "Required if no .smosapirc file exists in your home directory. "
          "Please create an account at https://eoiam-idp.eo.esa.int")
 def cli_update_img(path,
+                   startdate,
                    username,
                    password):
     """
     Extend a locally existing SMOS L2 by downloading new files that
     don't yet exist locally. The last day on the server is usually incomplete
-    and therefore ignored.
+    and therefore ignored. Days within the local record that are available on
+    the server but missing locally (e.g. because a previous download failed)
+    are downloaded as well, and the last local day is synchronized again. If
+    downloading fails for any day, the command exits with an error after
+    the other days are downloaded.
     NOTE: Before using this program, create an account at
     https://eoiam-idp.eo.esa.int and ideally store you credentials in the
     file $HOME/.smosapirc (to avoid passing them as plain text).
@@ -112,10 +123,54 @@ def cli_update_img(path,
     # display it properly on the command line.
 
     ftp = SmosDissEoFtp(path, username=username, password=password)
-    enddate = ftp.last_available_day() - timedelta(days=1)
-    # in case there are any incomplete days
-    ftp.sync_period(startdate=get_first_last_day_images(path)[1],
-                    enddate=str(enddate.date()))
+    update_local_record(ftp, startdate=startdate)
+
+
+def update_local_record(ftp, startdate=None):
+    """
+    Download new days, days missing in the local record (gaps) and the last
+    local day (which might be incomplete) for SMOS L2.
+
+    Parameters
+    ----------
+    ftp : SmosDissEoFtp
+        Downloader with the local root of an existing record.
+    startdate : str or datetime, optional (default: None)
+        First day to check for gaps. If None, the first local day is used.
+
+    Returns
+    -------
+    dates : list[datetime]
+        Days that were synchronized.
+
+    Raises
+    ------
+    ValueError
+        If there are no local images yet (use `smos l2 download` first).
+    RuntimeError
+        If downloading any day failed.
+    """
+    first_local, last_local = get_first_last_day_images(str(ftp.local_root))
+    if last_local is None:
+        raise ValueError(f"No local images found in {ftp.local_root}. "
+                         f"Use `smos l2 download` first.")
+    if startdate is None:
+        startdate = first_local
+    startdate = pd.to_datetime(startdate)
+    last_local = pd.to_datetime(last_local)
+    # the last day on the server is usually incomplete
+    enddate = pd.to_datetime(ftp.last_available_day()) - timedelta(days=1)
+
+    dates = ftp.missing_days(startdate, enddate, progressbar=True)
+    if last_local <= enddate:
+        dates.append(last_local)  # in case it is incomplete
+    dates = sorted(set(pd.to_datetime(dates)))
+
+    print(f"Synchronize {len(dates)} days: " +
+          ", ".join(str(d.date()) for d in dates))
+    ftp.sync_days(dates)
+
+    return [d.to_pydatetime() for d in dates]
 
 
 @click.command(
