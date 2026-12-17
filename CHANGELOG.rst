@@ -5,23 +5,17 @@ Changelog
 Unreleased changes in master branch
 ===================================
 
-New features
-------------
+v0.6
+====
 - ``smos l2 update_img`` also downloads days that are available on the server
   but missing in the local record (gaps, e.g. from failed downloads). Option
   ``--startdate`` to only check for gaps after a certain day.
   New methods ``SmosDissEoFtp.missing_days``, ``local_day_exists`` and
   ``sync_days``.
-
-Changes
--------
 - SMOS L2 downloads (``SmosDissEoFtp.sync_period`` / ``sync_days``,
   ``smos l2 download`` / ``update_img``) raise an error if lftp fails for any
   day (after the other days were downloaded). Before, failed days were skipped
   silently and never downloaded by later updates.
-
-Bug fixes
----------
 - ``smos l2 update_ts`` (``smos.smos_l2.reshuffle.extend_ts``) appended the
   default variables of ``qa4sm_preprocessing`` (e.g. ``Chi_2`` instead of
   ``Chi_2_P``) and no ``Overpass`` flag instead of the variables of the existing
